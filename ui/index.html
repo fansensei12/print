@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MudahPrint</title>
+<style>
+:root{--bg:#f3f5f4;--card:#fff;--ink:#14201e;--mute:#5d6b68;--line:#d5dcda;--acc:#0f766e;--accink:#fff;--err:#b42318}
+@media(prefers-color-scheme:dark){:root{--bg:#101615;--card:#18201f;--ink:#e8efed;--mute:#9bacA8;--line:#2b3735;--acc:#2dd4bf;--accink:#06201c;--err:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+main{max-width:560px;margin:0 auto;padding:16px}
+h1{font-size:1.5rem;margin:8px 0 2px}
+p.sub{margin:0 0 16px;color:var(--mute)}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+label{display:block;font-weight:600;margin:10px 0 4px}
+input,textarea,select{width:100%;padding:12px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px}
+textarea{min-height:150px;font-family:ui-monospace,monospace}
+.row{display:flex;gap:10px}.row>*{flex:1}.row>.port{flex:0 0 96px}
+.tabs{display:flex;gap:6px;margin-bottom:14px}
+.tabs button{flex:1;padding:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;font:inherit;font-weight:600}
+.tabs button[aria-selected=true]{background:var(--acc);color:var(--accink);border-color:var(--acc)}
+.go{width:100%;margin-top:14px;padding:14px;border:0;border-radius:10px;background:var(--acc);color:var(--accink);font:inherit;font-weight:700}
+.go:disabled{opacity:.5}
+.chk{display:flex;align-items:center;gap:8px;margin-top:10px}.chk input{width:auto}
+#msg{min-height:1.5em;margin:6px 2px;font-weight:600}
+#msg.err{color:var(--err)}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+</style>
+</head>
+<body>
+<main>
+  <h1>MudahPrint</h1>
+  <p class="sub">Cetak dari HP atau tablet lewat jaringan WiFi atau kabel LAN.</p>
+
+  <section>
+    <div class="row">
+      <div><label for="host">Alamat IP printer</label>
+        <input id="host" inputmode="decimal" placeholder="192.168.1.50" autocomplete="off"></div>
+      <div class="port"><label for="port">Port</label>
+        <input id="port" inputmode="numeric"></div>
+    </div>
+  </section>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" id="t-doc" aria-selected="true">Dokumen</button>
+    <button role="tab" id="t-txt" aria-selected="false">Struk / teks</button>
+  </div>
+
+  <section id="p-doc">
+    <label for="file">PDF, JPEG, atau PNG</label>
+    <input id="file" type="file" accept="application/pdf,image/jpeg,image/png">
+    <button class="go" id="go-doc">Cetak dokumen</button>
+  </section>
+
+  <section id="p-txt" hidden>
+    <label for="text">Isi cetakan</label>
+    <textarea id="text" placeholder="Ketik teks struk di sini"></textarea>
+    <label class="chk"><input type="checkbox" id="cut" checked> Potong kertas setelah cetak</label>
+    <button class="go" id="go-txt">Cetak teks</button>
+  </section>
+
+  <div id="msg" role="status"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const invoke = (...a) => window.__TAURI__.core.invoke(...a);
+const store = { get:k=>{try{return localStorage.getItem(k)}catch{return null}}, set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}} };
+
+$('host').value = store.get('host') || '';
+$('port').value = store.get('port') || '631';
+
+function say(t, err){ $('msg').textContent = t; $('msg').className = err ? 'err' : ''; }
+
+function tab(doc){
+  $('p-doc').hidden = !doc; $('p-txt').hidden = doc;
+  $('t-doc').setAttribute('aria-selected', doc); $('t-txt').setAttribute('aria-selected', !doc);
+  $('port').value = doc ? '631' : '9100';
+}
+$('t-doc').onclick = () => tab(true);
+$('t-txt').onclick = () => tab(false);
+
+function target(){
+  const host = $('host').value.trim(), port = parseInt($('port').value, 10);
+  if(!host || !port){ say('Isi alamat IP dan port printer.', true); return null; }
+  store.set('host', host); store.set('port', String(port));
+  return { host, port };
+}
+
+async function run(btn, fn){
+  btn.disabled = true; say('Mengirim…');
+  try { say(await fn()); } catch(e){ say(String(e), true); }
+  btn.disabled = false;
+}
+
+$('go-txt').onclick = () => { const t = target(); if(!t) return;
+  if(!$('text').value.trim()) return say('Tulis teks yang akan dicetak.', true);
+  run($('go-txt'), () => invoke('print_text', { ...t, text: $('text').value, cut: $('cut').checked })); };
+
+$('go-doc').onclick = () => { const t = target(); if(!t) return;
+  const f = $('file').files[0]; if(!f) return say('Pilih file dulu.', true);
+  run($('go-doc'), async () => {
+    const dataUrl = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f); });
+    return invoke('print_ipp', { ...t, mime: f.type || 'application/pdf', dataB64: dataUrl.split(',')[1] });
+  }); };
+</script>
+</body>
+</html>
