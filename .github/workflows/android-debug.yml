@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: 17 }
 
       - uses: actions/setup-node@v4
@@ -25,7 +25,6 @@ jobs:
       - name: Set NDK_HOME
         run: |
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "NDK: $ANDROID_NDK_LATEST_HOME"
 
       - run: npm install
@@ -33,7 +32,17 @@ jobs:
       - name: Buat ikon sementara
         run: |
           if [ ! -d src-tauri/icons ]; then
-            convert -size 1024x1024 xc:'#0f766e' -alpha set PNG32:app-icon.png
+            python3 - <<'PY'
+          import zlib, struct
+          n = 1024
+          row = b"\x00" + bytes([15, 118, 110, 255]) * n
+          raw = row * n
+          def chunk(t, d):
+              c = struct.pack(">I", len(d)) + t + d
+              return c + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+          png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+          open("app-icon.png", "wb").write(png)
+          PY
             npx tauri icon app-icon.png
           fi
 
