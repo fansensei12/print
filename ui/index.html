@@ -31,15 +31,27 @@ textarea{min-height:150px;font-family:ui-monospace,monospace}
 <body>
 <main>
   <h1>MudahPrint</h1>
-  <p class="sub">Cetak dari HP atau tablet lewat jaringan WiFi atau kabel LAN.</p>
+  <p class="sub">Cetak dari HP atau tablet lewat WiFi, kabel LAN, atau kabel USB.</p>
 
-  <section>
+  <div class="tabs" role="tablist" aria-label="Jenis koneksi">
+    <button role="tab" id="m-net" aria-selected="true">WiFi / LAN</button>
+    <button role="tab" id="m-usb" aria-selected="false">Kabel USB</button>
+  </div>
+
+  <section id="s-net">
     <div class="row">
       <div><label for="host">Alamat IP printer</label>
         <input id="host" inputmode="decimal" placeholder="192.168.1.50" autocomplete="off"></div>
       <div class="port"><label for="port">Port</label>
         <input id="port" inputmode="numeric"></div>
     </div>
+  </section>
+
+  <section id="s-usb" hidden>
+    <label for="usbdev">Printer USB</label>
+    <select id="usbdev"></select>
+    <button class="go" id="usb-refresh" style="margin-top:10px">Cari printer USB</button>
+    <p class="sub" style="margin:8px 0 0">Sambungkan kabel (pakai adaptor OTG jika perlu), lalu ketuk Cari. Android akan meminta izin USB.</p>
   </section>
 
   <div class="tabs" role="tablist">
@@ -75,10 +87,46 @@ function say(t, err){ $('msg').textContent = t; $('msg').className = err ? 'err'
 function tab(doc){
   $('p-doc').hidden = !doc; $('p-txt').hidden = doc;
   $('t-doc').setAttribute('aria-selected', doc); $('t-txt').setAttribute('aria-selected', !doc);
-  $('port').value = doc ? '631' : '9100';
+  docTab = doc; if(!usbMode) $('port').value = doc ? '631' : '9100';
 }
 $('t-doc').onclick = () => tab(true);
 $('t-txt').onclick = () => tab(false);
+
+let usbMode = false, docTab = true;
+const bridge = window.UsbBridge;
+const pause = () => new Promise(r => setTimeout(r, 60));
+const parse = s => { try { return JSON.parse(s); } catch { return { ok:false, error:'Balasan USB tidak valid' }; } };
+
+function setMode(usb){
+  usbMode = usb;
+  $('m-net').setAttribute('aria-selected', !usb); $('m-usb').setAttribute('aria-selected', usb);
+  $('s-net').hidden = usb; $('s-usb').hidden = !usb;
+  if(usb) refreshUsb();
+}
+$('m-net').onclick = () => setMode(false);
+$('m-usb').onclick = () => setMode(true);
+
+function refreshUsb(){
+  const sel = $('usbdev'); sel.innerHTML = '';
+  if(!bridge){ say('Mode USB hanya tersedia di aplikasi Android.', true); return; }
+  const list = parse(bridge.list());
+  if(!Array.isArray(list) || !list.length){
+    sel.innerHTML = '<option value="">(tidak ada perangkat USB)</option>';
+    say('Tidak ada perangkat USB terdeteksi. Periksa kabel, adaptor OTG, dan printer menyala.', true); return; }
+  list.sort((a,b) => b.printer - a.printer);
+  for(const d of list){ const o = document.createElement('option');
+    o.value = d.id; o.dataset.ipp = d.ipp;
+    o.textContent = d.name + (d.printer ? '' : ' (bukan printer)') + (d.ipp ? ' · IPP-USB' : '');
+    sel.appendChild(o); }
+  say(list.length + ' perangkat USB ditemukan.');
+}
+$('usb-refresh').onclick = refreshUsb;
+
+function usbDev(){
+  const o = $('usbdev').selectedOptions[0];
+  if(!bridge || !o || !o.value){ say('Pilih printer USB dulu (ketuk Cari printer USB).', true); return null; }
+  return { id: o.value, ipp: o.dataset.ipp === 'true' };
+}
 
 function target(){
   const host = $('host').value.trim(), port = parseInt($('port').value, 10);
@@ -93,16 +141,31 @@ async function run(btn, fn){
   btn.disabled = false;
 }
 
-$('go-txt').onclick = () => { const t = target(); if(!t) return;
-  if(!$('text').value.trim()) return say('Tulis teks yang akan dicetak.', true);
-  run($('go-txt'), () => invoke('print_text', { ...t, text: $('text').value, cut: $('cut').checked })); };
+$('go-txt').onclick = () => {
+  const text = $('text').value, cut = $('cut').checked;
+  if(!text.trim()) return say('Tulis teks yang akan dicetak.', true);
+  if(usbMode){ const u = usbDev(); if(!u) return;
+    return run($('go-txt'), async () => {
+      const b64 = await invoke('escpos_b64', { text, cut }); await pause();
+      const r = parse(bridge.send(u.id, 'raw', b64)); if(!r.ok) throw r.error;
+      return 'Terkirim ke printer (USB)'; }); }
+  const t = target(); if(!t) return;
+  run($('go-txt'), () => invoke('print_text', { ...t, text, cut }));
+};
 
-$('go-doc').onclick = () => { const t = target(); if(!t) return;
+$('go-doc').onclick = () => {
   const f = $('file').files[0]; if(!f) return say('Pilih file dulu.', true);
-  run($('go-doc'), async () => {
-    const dataUrl = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r.readAsDataURL(f); });
-    return invoke('print_ipp', { ...t, mime: f.type || 'application/pdf', dataB64: dataUrl.split(',')[1] });
-  }); };
+  const mime = f.type || 'application/pdf';
+  const read = () => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(f); });
+  if(usbMode){ const u = usbDev(); if(!u) return;
+    if(!u.ipp) return say('Printer ini tidak mendukung cetak dokumen lewat USB (tanpa IPP-USB). Pakai WiFi/LAN, atau tab Struk untuk printer thermal.', true);
+    return run($('go-doc'), async () => {
+      const req = await invoke('ipp_request_b64', { mime, dataB64: await read() }); await pause();
+      const r = parse(bridge.send(u.id, 'ipp', req)); if(!r.ok) throw r.error;
+      return invoke('ipp_result_b64', { respB64: r.reply }); }); }
+  const t = target(); if(!t) return;
+  run($('go-doc'), async () => invoke('print_ipp', { ...t, mime, dataB64: await read() }));
+};
 </script>
 </body>
 </html>
